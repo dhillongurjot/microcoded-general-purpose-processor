@@ -253,18 +253,14 @@ Earlier decoder implementations are retained in `src/` for reference.
 
 ### Installation
 
-On macOS with Homebrew:
+On macOS, download the appropriate precompiled binary for your
+architecture from the [official GHDL releases](https://github.com/ghdl/ghdl/releases).
 
-```sh
-brew install ghdl
-```
+Verify the installation:
 
-On Ubuntu:
-
-```sh
-sudo apt-get update
-sudo apt-get install ghdl make
-```
+​```sh
+ghdl --version
+​```
 
 ### Clone the repository
 
