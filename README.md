@@ -1,142 +1,340 @@
 # Microcoded General-Purpose Processor
 
-A general-purpose processor designed in VHDL and deployed to an **Altera DE2 FPGA**,
-built from discrete components rather than an off-the-shelf core: two storage latches,
-a finite state machine, a 4-to-16 decoder generating microcode, and an ALU whose
-operation is selected entirely by that microcode.
+[![VHDL Simulation](https://github.com/dhillongurjot/microcoded-general-purpose-processor/actions/workflows/simulation.yml/badge.svg)](https://github.com/dhillongurjot/microcoded-general-purpose-processor/actions/workflows/simulation.yml)
 
-![The design running on the DE2](docs/de2-board-running.png)
+An 8-bit processor designed in VHDL and deployed on an Altera DE2 FPGA. The design uses a nine-state finite state machine, a 16-bit one-hot control word and two 8-bit operand registers.
 
-*Running on hardware. The left seven-segment pair shows the FSM's current state output;
-the right pair shows the ALU result in hexadecimal — here `C3`, the output of operation #9.*
+Three implementations share the same control architecture, with separate datapaths for arithmetic and logic operations, extended bit manipulation and conditional evaluation.
 
----
+<p align="center">
+  <img src="docs/de2-board-running.png" width="400" alt="Altera DE2 FPGA running the processor">
+</p>
+
+*Processor running on the Altera DE2. The rightmost seven-segment displays show the hexadecimal result `C3`.*
 
 ## Architecture
 
-Two 8-bit operands are latched, the FSM sequences through its states, the decoder turns
-each state into a one-hot microcode word, and that word selects which ALU operation runs.
-The result is converted to hexadecimal and driven onto the seven-segment displays.
+![Processor datapath and control architecture](docs/datapath.svg)
 
-```
-        A[7..0] ──► Latch 1 ──┐
-                              ├──► ALU core ──► result[7..0] ──► hex ──► 7-segment
-        B[7..0] ──► Latch 2 ──┘         ▲
-                                        │ microcode[15..0]
-    clk ──► FSM ──► state[3..0] ──► 4:16 decoder
-```
+The processor consists of two operand registers, a finite state machine, a combinational decoder and a clocked arithmetic logic unit. The controller advances through a fixed sequence of operations on successive rising clock edges.
 
-| Component | Function |
-|---|---|
-| **Latch 1 / Latch 2** | Positive-edge 8-bit registers holding operands A and B. Output holds while the clock is low; data passes on the rising edge. |
-| **FSM** | Nine states, advancing on the clock. Emits a 4-bit current-state value. |
-| **4:16 Decoder** | Converts the 4-bit state into one of sixteen one-hot lines — a 16-bit microcode word. Gated by an enable input. |
-| **ALU core** | Executes one of nine arithmetic and logical operations, chosen by the microcode word. 8-bit result. |
-| **Seven-segment driver** | Converts the 8-bit result to hexadecimal for display. |
+| Parameter | Specification |
+| --- | --- |
+| Hardware platform | Altera DE2 |
+| FPGA family | Cyclone II |
+| Hardware description language | VHDL |
+| Datapath width | 8 bits |
+| Operand registers | 2 × 8 bits |
+| Control states | 9 |
+| State encoding | 4-bit state output |
+| Microcode width | 16 bits, one-hot |
+| Datapath implementations | 3 |
+| Display interface | Seven-segment displays |
+| Design environment | Intel Quartus Prime |
+| RTL simulation | GHDL |
 
-<p float="left">
-  <img src="docs/block-latch.png" width="30%" />
-  <img src="docs/block-decoder.png" width="30%" />
-  <img src="docs/block-fsm.png" width="30%" />
+### Quartus components
+
+The individual VHDL components are instantiated and interconnected using the Quartus Block Diagram Editor.
+
+| Operand register | Finite state machine | Microcode decoder |
+|:---:|:---:|:---:|
+| ![Register](docs/block-latch.png) | ![FSM](docs/block-fsm.png) | ![Decoder](docs/block-decoder.png) |
+
+### Operand registers
+
+Two [8-bit registers](src/register8.vhd) capture operands A and B on the rising clock edge. An asynchronous active-low reset clears both registers.
+
+### Control unit
+
+The [finite state machine](src/fsm_lab6_2.vhd) implements two synchronized nine-state sequences. The first generates the current operation state, while the second supplies a reference digit for conditional evaluation.
+
+Both sequences advance on the rising clock edge and return to their initial states after state 8.
+
+### Microcode decoder
+
+The [4-to-16 decoder](src/decoder_3.vhd) converts the four-bit state output into a 16-bit one-hot control word. Each active control bit selects an operation in the first two ALU implementations.
+
+When the enable input is low or the state exceeds 8, all decoder outputs are cleared.
+
+The control words are generated directly by combinational logic. The processor follows a fixed operation sequence without an instruction memory or program counter.
+
+## ALU Implementations
+
+Three datapath implementations were developed using the same operand registers, state machine and decoder.
+
+| Implementation | Function | Source |
+| --- | --- | --- |
+| ALU 1 | Arithmetic and Boolean operations | [alu.vhd](src/alu.vhd) |
+| ALU 2 | Extended arithmetic and bit manipulation | [alu2.vhd](src/alu2.vhd) |
+| ALU 3 | Conditional digit comparison | [alu3.vhd](src/alu3.vhd) |
+
+### Arithmetic and logic operations
+
+The first two implementations use the following control assignments. Arithmetic results are truncated to eight bits, with overflow wrapping modulo 256.
+
+| State | Control word (hex) | ALU 1 | ALU 2 |
+|:---:|:---:|---|---|
+| 0 | `0001` | A + B | A + 2 |
+| 1 | `0002` | A − B | Logical right shift B by 2 |
+| 2 | `0004` | NOT A | Right shift A by 4 with one-fill |
+| 3 | `0008` | A NAND B | min(A, B) |
+| 4 | `0010` | A NOR B | Rotate A right by 2 |
+| 5 | `0020` | A AND B | Reverse the bits of B |
+| 6 | `0040` | A XOR B | A XOR B |
+| 7 | `0080` | A OR B | A + B − 4 |
+| 8 | `0100` | A XNOR B | `0xFF` |
+
+### Conditional evaluation
+
+The third implementation compares the upper and lower four-bit nibbles of operand A against the reference digit generated by the controller.
+
+The comparison produces a Y or N output on the seven-segment display.
+
+| Condition | Output |
+| --- |:---:|
+| Upper nibble < reference digit | Y |
+| Lower nibble < reference digit | Y |
+| Both nibbles ≥ reference digit | N |
+
+The comparator operates directly on operand A and the reference digit. The B and OP inputs are unused in this implementation.
+
+## Quartus Schematics
+
+The complete datapaths were assembled using the Quartus Block Diagram Editor. Each implementation retains the shared control circuitry while changing the arithmetic or comparison logic.
+
+<p align="center">
+  <img src="docs/toplevel-problem-set-1.png" width="32%" alt="Arithmetic and logic implementation">
+  <img src="docs/toplevel-problem-set-2.png" width="32%" alt="Extended ALU implementation">
+  <img src="docs/toplevel-problem-set-3.png" width="32%" alt="Conditional evaluation implementation">
 </p>
 
-### Microcode mapping
+*From left to right: arithmetic and logic, extended arithmetic and bit manipulation, and conditional evaluation.*
 
-The decoder makes the control path trivially extensible: each state maps to exactly one
-microcode bit, and the ALU decides behaviour from that bit alone.
+<details>
+<summary><strong>View full-size Quartus schematics</strong></summary>
 
-| State (dec) | State (bin) | Microcode `[15..0]` |
-|---|---|---|
-| disabled | x | `0000 0000 0000 0000` |
-| 0 | `0000` | `0000 0000 0000 0001` |
-| 1 | `0001` | `0000 0000 0000 0010` |
-| 2 | `0010` | `0000 0000 0000 0100` |
-| 3 | `0011` | `0000 0000 0000 1000` |
-| 4 | `0100` | `0000 0000 0001 0000` |
-| 5 | `0101` | `0000 0000 0010 0000` |
-| 6 | `0110` | `0000 0000 0100 0000` |
-| 7 | `0111` | `0000 0000 1000 0000` |
-| 8 | `1000` | `0000 0001 0000 0000` |
+### Implementation 1 — Arithmetic and logic
 
-After state 8 the FSM wraps to state 0.
+![Arithmetic and logic schematic](docs/toplevel-problem-set-1.png)
 
----
+[Quartus design file](src/lab6.bdf)
 
-## Three ALU variants against one control path
+### Implementation 2 — Extended ALU
 
-The processor was extended three times. Each variant changed **only the ALU and its
-microcode assignments** — the latches, FSM and decoder were untouched. That is the point
-of a microcoded design: the instruction set grows without redesigning the datapath.
+![Extended ALU schematic](docs/toplevel-problem-set-2.png)
 
-| Variant | Added capability |
-|---|---|
-| **1** | Nine arithmetic and logic operations — addition, subtraction, and boolean functions |
-| **2** | Shift, rotate, bit-reversal, and `min(A, B)` |
-| **3** | State-dependent conditional evaluation |
+[Quartus design file](src/lab6_2.bdf)
 
-<p float="left">
-  <img src="docs/toplevel-problem-set-1.png" width="32%" />
-  <img src="docs/toplevel-problem-set-2.png" width="32%" />
-  <img src="docs/toplevel-problem-set-3.png" width="32%" />
-</p>
+### Implementation 3 — Conditional evaluation
 
----
+![Conditional evaluation schematic](docs/toplevel-problem-set-3.png)
 
-## A timing difference that only appeared on hardware
+[Quartus design file](src/lab6_3.bdf)
 
-Simulation agreed with the theoretical timing. On the DE2 it did not: the hexadecimal
-result trailed the expected value by one clock cycle.
+</details>
 
-The cause was the split between the two logic blocks. The control unit updates first, and
-its output only reaches the ALU on the *following* rising edge — so the ALU is always
-evaluating the previous cycle's microcode. The behaviour is correct; the propagation
-through two sequential stages simply is not free, and a timing diagram drawn as though
-control and datapath settle together will not predict it.
+## Hardware Testing and Clock-Cycle Latency
 
-Worth recording because it is the kind of discrepancy that never shows up until a design
-leaves simulation and runs on real silicon.
+During hardware testing on the DE2, the hexadecimal result displayed by the ALU consistently corresponded to the preceding control state.
 
----
+The controller and ALU share the same rising clock edge. At each edge, the ALU samples the existing control word while the state machine advances. The decoder then generates the next control word, which is sampled by the ALU on the following rising edge.
 
-## Tools
+This introduces a one-clock-cycle offset between the visible control state and the registered ALU result.
 
-VHDL · Intel Quartus Prime · Altera DE2 (Cyclone II) · schematic block design (BDF)
-for top-level integration · Quartus waveform simulation
+### RTL simulation
 
----
+The behaviour was subsequently reproduced using an integrated GHDL testbench with the following operands:
 
-## Source
-
-```
-src/
-  fsm_lab6.vhd      state machine driving the decoder
-  fsm_lab6_2.vhd    extended FSM for the later problem sets
-  decoder.vhd       4:16 decoder -> 16-bit one-hot microcode
-  dec4to16.vhd      decoder variant
-  dec3to8.vhd       3:8 decoder
-  decoder_3.vhd     decoder used by the third ALU variant
-  alu.vhd           ALU variant 1 - nine arithmetic and logic operations
-  alu2.vhd          ALU variant 2 - shift, rotate, bit-reversal, min(A,B)
-  alu3.vhd          ALU variant 3 - state-dependent conditional evaluation
-  register8.vhd     positive-edge 8-bit latch
-  seg7.vhd          seven-segment decoder
-  sseg3.vhd         seven-segment helper
-  lab6.bdf          top-level schematic, problem set 1
-  lab6_2.bdf        top-level schematic, problem set 2
-  lab6_3.bdf        top-level schematic, problem set 3
+```text
+A = 0x85  (10000101)
+B = 0xB9  (10111001)
 ```
 
-Open `lab6.bdf` in Quartus Prime to see how the components connect; the `.vhd` files
-are the components themselves.
+![Clock-cycle latency timing diagram](docs/sequence.svg)
 
-## Notes
+*Post-edge signal values captured from the integrated RTL simulation.*
 
-- One FSM originally cycled through a student number as its input digits. Those digits
-  were personal data, so they have been **replaced with a neutral 1-9 sequence** for
-  public release — the state machine's structure, transitions and timing are unchanged.
-- Quartus build output (`db/`, `output_files/`, `simulation/`) is intentionally excluded.
-- The seven-segment display driver was provided in the course, not authored here.
-- Completed with a lab partner; the FSM, decoder, ALU variants and hardware bring-up
-  described above are joint work.
+| Time | FSM state | Control word | ALU result |
+| ---: |:---:|:---:|:---:|
+| 60 ns | 6 | `0040` | `81` |
+| 70 ns | 7 | `0080` | `3C` |
+| 80 ns | 8 | `0100` | `BD` |
+| 90 ns | 0 | `0001` | `C3` |
+| 100 ns | 1 | `0002` | `3E` |
+| 110 ns | 2 | `0004` | `CC` |
+
+At 80 ns, state 8 selects the XNOR operation. At 90 ns, the controller returns to state 0 while the ALU registers the XNOR result.
+
+```text
+A       = 10000101
+B       = 10111001
+A XOR B = 00111100
+A XNOR B= 11000011 = 0xC3
+```
+
+The observed latency follows directly from the sequential register boundaries. If the state and result must be displayed together, a delayed copy of the state can be registered alongside the ALU output.
+
+## Verification
+
+Two self-checking VHDL testbenches verify the combinational logic, arithmetic operations, state transitions and integrated clock behaviour.
+
+### Functional verification
+
+| Component | Test coverage | Cases | Result |
+| --- | --- | ---: |:---:|
+| Microcode decoder | All enable and select combinations | 32 | Pass |
+| Standalone decoder | All enable and select combinations | 32 | Pass |
+| ALU 1 | All operand pairs across nine operations | 589,824 | Pass |
+| ALU 2 | All operand pairs across nine operations | 589,824 | Pass |
+| ALU 3 | All operand A and reference digit combinations | 4,096 | Pass |
+| Integrated control path | 19 rising edges, two state wraps and asynchronous reset | — | Pass |
+
+Each arithmetic implementation is tested across all 65,536 combinations of two 8-bit operands for each of its nine supported operations.
+
+The combined functional verification covers more than **1.18 million test cases**.
+
+### Testbenches
+
+| File | Purpose |
+| --- | --- |
+| [logic_tb.vhd](tb/logic_tb.vhd) | Exhaustive arithmetic, logic, decoder and comparator verification |
+| [sequence_tb.vhd](tb/sequence_tb.vhd) | Register capture, FSM sequencing, reset behaviour and clock-cycle latency |
+
+### Simulation results
+
+```text
+PASS both decoders: 32 enable/select combinations each
+PASS ALU1 and ALU2: 589824 active cases each
+PASS ALU3: 4096 A/digit pairs
+PASS sequence: 19 rising edges, two wraps and asynchronous reset
+```
+
+GitHub Actions is configured to run the regression suite on every push and pull request.
+
+The automated tests instantiate the VHDL components directly. Quartus schematic integration, FPGA pin assignments and physical timing constraints are outside the scope of the GHDL regression suite.
+
+## Repository Structure
+
+```text
+microcoded-general-purpose-processor/
+├── src/
+│   ├── register8.vhd       8-bit operand register
+│   ├── fsm_lab6.vhd       Earlier controller implementation
+│   ├── fsm_lab6_2.vhd     Dual nine-state controller
+│   ├── decoder_3.vhd      One-hot microcode decoder
+│   ├── alu.vhd            Arithmetic and logic operations
+│   ├── alu2.vhd           Extended ALU
+│   ├── alu3.vhd           Conditional comparator
+│   ├── seg7.vhd           Hexadecimal display driver
+│   ├── sseg3.vhd          Y/N display driver
+│   ├── lab6.bdf           First implementation
+│   ├── lab6_2.bdf         Second implementation
+│   └── lab6_3.bdf         Third implementation
+├── tb/
+│   ├── logic_tb.vhd       Functional verification
+│   └── sequence_tb.vhd    Integrated timing verification
+├── docs/                  Schematics, diagrams and hardware photographs
+├── .github/workflows/     Automated simulation workflow
+├── Makefile               Simulation and build targets
+└── README.md
+```
+
+Earlier decoder implementations are retained in `src/` for reference.
+
+## Running the Simulation
+
+### Requirements
+
+- GNU Make
+- GHDL
+- VHDL-2008 support
+- GTKWave (optional, for waveform inspection)
+
+### Installation
+
+On macOS with Homebrew:
+
+```sh
+brew install ghdl
+```
+
+On Ubuntu:
+
+```sh
+sudo apt-get update
+sudo apt-get install ghdl make
+```
+
+### Clone the repository
+
+```sh
+git clone https://github.com/dhillongurjot/microcoded-general-purpose-processor.git
+cd microcoded-general-purpose-processor
+```
+
+### Run all tests
+
+```sh
+make test
+```
+
+### Generate simulation waveforms
+
+```sh
+make trace
+```
+
+The integrated testbench generates:
+
+```text
+build/sequence.vcd
+```
+
+Open the waveform in GTKWave or another VCD-compatible viewer to inspect the following signals:
+
+| Signal | Description |
+| --- | --- |
+| `clk` | Shared system clock |
+| `resetn` | Active-low asynchronous reset |
+| `state` | Current control state |
+| `digit` | Reference digit |
+| `op` | 16-bit control word |
+| `qa` | Registered operand A |
+| `qb` | Registered operand B |
+| `result` | Registered ALU output |
+| `yn` | Conditional comparison output |
+
+### Makefile commands
+
+| Command | Function |
+| --- | --- |
+| `make analyze` | Analyze VHDL source files and testbenches |
+| `make test` | Run the complete regression suite |
+| `make trace` | Generate the integrated simulation waveform |
+| `make clean` | Remove generated simulation files |
+
+## FPGA Implementation
+
+The original hardware design was developed using Intel Quartus Prime and deployed on an Altera DE2 development board.
+
+Each implementation uses a separate top-level Block Diagram File.
+
+| Implementation | Top-level entity | Design file |
+| --- | --- | --- |
+| Arithmetic and logic | `lab6` | [lab6.bdf](src/lab6.bdf) |
+| Extended ALU | `lab6_2` | [lab6_2.bdf](src/lab6_2.bdf) |
+| Conditional evaluation | `lab6_3` | [lab6_3.bdf](src/lab6_3.bdf) |
+
+Rebuilding the hardware design requires a Quartus installation with Cyclone II device support, appropriate board pin assignments and timing constraints.
+
+Additional implementation details are available in the [control and build notes](docs/control.md).
+
+## Project Notes
+
+- The original reference digit sequence contained a student identifier. It has been replaced with a neutral sequence from 1 through 9 for public release.
+- Generated Quartus build files and simulation artifacts are excluded from version control.
+- The seven-segment display driver was supplied as part of the course.
+- The original processor design, ALU implementations and FPGA testing were completed collaboratively with a lab partner in 2025.
 
 © 2025 Gurjot Singh Dhillon. Documentation and figures only.
